@@ -2,31 +2,33 @@ name: Build NspireChess Pro (.tns)
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   test-and-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run FIDE Chess Legality & Perft Tests (Host GCC)
+      - name: Verify repository files
+        run: find . -maxdepth 3 -not -path '*/.*'
+
+      - name: Run FIDE Chess Legality & Perft Tests
         run: |
-          g++ -O2 -std=c++17 -Wall -Wextra src/chess.cpp tests/test_perft.cpp -o test_perft
+          g++ -O2 -std=c++17 -Isrc tests/test_perft.cpp src/chess.cpp -o test_perft
           ./test_perft
 
-      - name: Setup Ndless SDK (Cached)
+      - name: Setup Ndless SDK
         uses: Ziyang-Bai/setup-ndless@v1
-        with:
-          cache: true
 
       - name: Build nspirechess.tns
-        run: make clean && make
+        run: make
 
-      - name: Upload nspirechess.tns artifact
+      - name: Upload .tns Artifact
         uses: actions/upload-artifact@v4
         with:
           name: nspirechess-tns
-          path: nspirechess.tns
+          path: "**/*.tns"
+          if-no-files-found: error
