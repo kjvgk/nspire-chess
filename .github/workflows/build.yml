@@ -12,8 +12,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify repository files
-        run: find . -maxdepth 3 -not -path '*/.*'
+      - name: Strip .txt extensions
+        run: |
+          for f in src/*.txt tests/*.txt tools/*.txt; do
+            if [ -f "$f" ]; then
+              mv "$f" "${f%.txt}"
+            fi
+          done
 
       - name: Run FIDE Chess Legality & Perft Tests
         run: |
