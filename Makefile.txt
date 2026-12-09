@@ -1,0 +1,36 @@
+DEBUG = FALSE
+
+GXX = nspire-g++
+LD  = nspire-ld
+GENZEHN = genzehn
+MAKEPRG = make-prg
+
+CXXFLAGS = -Wall -Wextra -std=c++17 -O3 -fno-exceptions -fno-rtti -marm
+LDFLAGS  = -Wl,--gc-sections
+ZEHNFLAGS = --name "NspireChess" --author "NspireChess Pro" --version 1 --uses-lcd-blit true
+
+OBJS = src/chess.o src/engine.o src/openings.o src/puzzles.o src/gfx.o src/main.o
+EXE  = nspirechess
+
+.PHONY: all clean test
+
+all: $(EXE).tns
+
+%.o: %.cpp
+	$(GXX) $(CXXFLAGS) -c $< -o $@
+
+$(EXE).elf: $(OBJS)
+	$(GXX) $(CXXFLAGS) $(LDFLAGS) $(OBJS) -o $@
+
+$(EXE).tns.zehn: $(EXE).elf
+	$(GENZEHN) --input $^ --output $@ $(ZEHNFLAGS)
+
+$(EXE).tns: $(EXE).tns.zehn
+	$(MAKEPRG) $^ $@
+
+test:
+	g++ -O2 -std=c++17 -Wall -Wextra src/chess.cpp tests/test_perft.cpp -o test_perft
+	./test_perft
+
+clean:
+	rm -f $(OBJS) $(EXE).elf $(EXE).tns.zehn $(EXE).tns test_perft
