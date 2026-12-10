@@ -1,152 +1,113 @@
-#ifndef NSPIRE_ENGINE_H
-#define NSPIRE_ENGINE_H
+#include "engine.h"
 
-#include "chess.h"
-#include <cstdint>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
-namespace Chess {
+using namespace Chess;
 
-enum Difficulty : uint8_t {
-    ELO_100  = 0, // Beginner
-    ELO_500  = 1, // Easy
-    ELO_1000 = 2, // Mid
-    ELO_1500 = 3, // Hard
-    ELO_2000 = 4  // Expert (~2000 Elo)
+namespace {
+
+constexpr int INF_SCORE = 30000;
+constexpr int MAX_SEARCH_PLY = 32;
+constexpr int MAX_QSEARCH_PLY = 40;
+
+constexpr int MG_VALUE[7] = {0, 82, 337, 365, 477, 1025, 0};
+constexpr int EG_VALUE[7] = {0, 94, 281, 297, 512, 936, 0};
+constexpr int PHASE_WEIGHT[7] = {0, 0, 1, 1, 2, 4, 0};
+
+// Visual board orientation: index 0 = a8, index 63 = h1
+constexpr int MG_PAWN_PST[64] = {
+      0,   0,   0,   0,   0,   0,   0,   0,
+     98, 134,  61,  95,  68, 126,  34, -11,
+     -6,   7,  26,  31,  65,  56,  25, -20,
+    -14,  13,   6,  21,  23,  12,  17, -23,
+    -27,  -2,  -5,  12,  17,   6,  10, -25,
+    -26,  -4,  -4, -10,   3,   3,  33, -12,
+    -35,  -1, -20, -23, -15,  24,  38, -22,
+      0,   0,   0,   0,   0,   0,   0,   0
 };
 
-enum MoveGrade : uint8_t {
-    GRADE_BOOK = 0,
-    GRADE_BRILLIANT,
-    GRADE_BEST,
-    GRADE_EXCELLENT,
-    GRADE_GOOD,
-    GRADE_INACCURACY,
-    GRADE_MISTAKE,
-    GRADE_BLUNDER
+constexpr int EG_PAWN_PST[64] = {
+      0,   0,   0,   0,   0,   0,   0,   0,
+    178, 173, 158, 134, 147, 132, 165, 187,
+     94, 100,  85,  67,  56,  53,  82,  84,
+     32,  24,  13,   5,  -2,   4,  17,  17,
+     13,   9,  -3,  -7,  -7,  -8,   3,  -1,
+      4,   7,  -6,   1,   0,  -5,  -1,  -8,
+     13,   8,   8,  10,  13,   0,   2,  -7,
+      0,   0,   0,   0,   0,   0,   0,   0
 };
 
-struct SearchLimits {
-    int maxDepth      = 12;
-    uint32_t timeMs   = 2000;
-    uint64_t maxNodes = 0; // 0 = unlimited
+constexpr int MG_KNIGHT_PST[64] = {
+   -167, -89, -34, -49,  61, -97, -15,-107,
+    -73, -41,  72,  36,  23,  62,   7, -17,
+    -47,  60,  37,  65,  84, 129,  73,  44,
+     -9,  17,  19,  53,  37,  69,  18,  22,
+    -13,   4,  16,  13,  28,  19,  21,  -8,
+    -23,  -9,  12,  10,  19,  17,  25, -16,
+    -29, -53, -12,  -3,  -1,  18, -14, -19,
+   -105, -21, -58, -33, -17, -28, -19, -23
 };
 
-struct SearchResult {
-    Move bestMove       = nullMove();
-    int scoreCp         = 0;     // Side-to-move perspective
-    int whiteScoreCp    = 0;     // Always from White's perspective (+ = White better)
-    int mateIn          = 0;     // Non-zero if forced mate (+ = side to move mates, - = gets mated)
-    int depthReached    = 0;
-    uint64_t nodes      = 0;
+constexpr int EG_KNIGHT_PST[64] = {
+    -58, -38, -13, -28, -31, -27, -63, -99,
+    -25,  -8, -25,  -2,  -9, -25, -24, -52,
+    -24, -20,  10,   9,  -1,  -9, -19, -41,
+    -17,   3,  22,  22,  22,  11,   8, -18,
+    -18,  -6,  16,  25,  16,  17,   4, -18,
+    -23,  -3,  -1,  15,  10,  -3, -20, -22,
+    -42, -20, -10,  -5,  -2, -20, -23, -44,
+    -29, -51, -23, -15, -22, -18, -50, -64
 };
 
-struct CoachReport {
-    MoveGrade grade       = GRADE_GOOD;
-    Move bestMove         = nullMove();
-    int evalBeforeWhite   = 0; // Centipawns from White's perspective
-    int evalAfterWhite    = 0; // Centipawns from White's perspective
-    int cpLoss            = 0; // Loss from mover's perspective (>= 0)
-    int mateAfterWhite    = 0; // +N = White mates in N, -N = Black mates in N, 0 = none
-    char bestMoveSAN[16]  = "";
-    char comment[64]      = "";
+constexpr int MG_BISHOP_PST[64] = {
+    -29,   4, -82, -37, -25, -42,   7,  -8,
+    -26,  16, -18, -13,  30,  59,  18, -47,
+    -16,  37,  43,  40,  35,  50,  37,  -2,
+     -4,   5,  19,  50,  37,  37,   7,  -2,
+     -6,  13,  13,  26,  34,  12,  10,   4,
+      0,  15,  15,  15,  14,  27,  18,  10,
+      4,  15,  16,   0,   7,  21,  33,   1,
+    -33,  -3, -14, -21, -13, -12, -39, -21
 };
 
-using ClockMsFn = uint32_t (*)();
-
-class Engine {
-public:
-    Engine();
-
-    // Register a platform millisecond timer (set in main.cpp for TI-Nspire)
-    void setClockCallback(ClockMsFn fn) { clockFn = fn; }
-    void seedRng(uint32_t seed);
-    void clearTables();
-
-    // Full-strength search (used by 2000 Elo, Coach, Hints, Puzzles)
-    SearchResult search(const Position& pos, const SearchLimits& limits);
-
-    // Calibrated AI move for selected Elo and remaining clock (remainingMs = 0 for untimed)
-    SearchResult chooseMove(const Position& pos, Difficulty diff,
-                            uint32_t remainingMs = 0, uint32_t incrementMs = 0);
-
-    // Coach Analysis: evaluates a move just played by the user
-    CoachReport analyzeUserMove(const Position& posBefore, Move userMove,
-                                bool isBookMove = false);
-
-    // Quick Coach hint for the current position
-    SearchResult getHint(const Position& pos);
-
-    // Static tapered PeSTO evaluation (side-to-move perspective)
-    static int evaluate(const Position& pos);
-
-    // Helper strings for UI
-    static const char* difficultyName(Difficulty d);
-    static int difficultyElo(Difficulty d);
-    static const char* gradeName(MoveGrade g);
-
-private:
-    static constexpr int MAX_PLY    = 64;
-    static constexpr int INF_SCORE  = 30000;
-    static constexpr int MATE_SCORE = 29000;
-    static constexpr int MATE_BOUND = 28000;
-
-    static constexpr int TT_BITS = 16;
-    static constexpr int TT_SIZE = 1 << TT_BITS; // 65,536 entries (~1 MB)
-    static constexpr int TT_MASK = TT_SIZE - 1;
-
-    enum TTFlag : uint8_t {
-        TT_NONE  = 0,
-        TT_EXACT = 1,
-        TT_ALPHA = 2,
-        TT_BETA  = 3
-    };
-
-    struct TTEntry {
-        uint64_t key;
-        int16_t  score;
-        uint16_t bestMove;
-        int8_t   depth;
-        uint8_t  flag;
-        uint16_t age;
-    };
-
-    TTEntry tt[TT_SIZE];
-    uint16_t killers[MAX_PLY][2];
-    int32_t history[2][64][64];
-    uint16_t ttAge;
-
-    ClockMsFn clockFn;
-    uint32_t rngState;
-    uint32_t startTimeMs;
-    uint32_t hardTimeMs;
-    uint64_t nodeLimit;
-    uint64_t nodes;
-    bool stopped;
-    bool useQuiescence;
-
-    uint32_t nowMs() const;
-    uint32_t nextRand();
-    int randRange(int lo, int hi);
-    void checkLimits();
-
-    static int scoreToTT(int score, int ply);
-    static int scoreFromTT(int score, int ply);
-    static bool hasNonPawnMaterial(const Position& pos, int color);
-    static int pieceValSimple(int pt);
-
-    void orderMoves(const Position& pos, MoveList& list, int* scores,
-                    uint16_t ttMove, int ply) const;
-    static void pickBestMove(MoveList& list, int* scores, int startIdx);
-
-    int quiesce(Position& pos, int alpha, int beta, int ply);
-    int negamax(Position& pos, int depth, int alpha, int beta, int ply, bool allowNull);
-
-    // Humanized Elo root selector (100 - 1500 Elo)
-    SearchResult searchHumanized(const Position& pos, int depth, bool qsearch,
-                                 int noiseCp, int blunderChancePct,
-                                 uint64_t maxNodes, uint32_t timeMs);
+constexpr int EG_BISHOP_PST[64] = {
+    -14, -21, -11,  -8,  -7,  -9, -17, -24,
+     -8,  -4,   7, -12,  -3, -13,  -4, -14,
+      2,  -8,   0,  -1,  -2,   6,   0,   4,
+     -3,   9,  12,   9,  14,  10,   3,   2,
+     -6,   3,  13,  19,   7,  10,  -3,  -9,
+    -12,  -3,   8,  10,  13,   3,  -7, -15,
+    -14, -18,  -7,  -1,   4,  -9, -15, -27,
+    -23,  -9, -23,  -5,  -9, -16,  -5, -17
 };
 
-} // namespace Chess
+constexpr int MG_ROOK_PST[64] = {
+     32,  42,  32,  51,  63,   9,  31,  43,
+     27,  32,  58,  62,  80,  67,  26,  44,
+     -5,  19,  26,  36,  17,  45,  61,  16,
+    -24, -11,   7,  26,  24,  35,  -8, -20,
+    -36, -26, -12,  -1,   9,  -7,   6, -23,
+    -45, -25, -16, -17,   3,   0,  -5, -33,
+    -44, -16, -20,  -9,  -1,  11,  -6, -71,
+    -19, -13,   1,  17,  16,   7, -37, -26
+};
 
-#endif // NSPIRE_ENGINE_H
+constexpr int EG_ROOK_PST[64] = {
+     13,  10,  18,  15,  12,  12,   8,   5,
+     11,  13,  13,  11,  -3,   3,   8,   3,
+      7,   7,   7,   5,   4,  -3,  -5,  -3,
+      4,   3,  13,   1,   2,   1,  -1,   2,
+      3,   5,   8,   4,  -5,  -6,  -8, -11,
+     -4,   0,  -5,  -1,  -7, -12,  -8, -16,
+     -6,  -6,   0,   2,  -9,  -9, -11,  -3,
+     -9,   2,   3,  -1,  -5, -13,   4, -20
+};
+
+constexpr int MG_QUEEN_PST[64] = {
+    -28,   0,  29,  12,  59,  44,  43,  45,
+    -24, -39,  -5,   1, -16,  57,  28,  54,
+    -13, -17,   7,   8,  29,  56,  47,  57,
+    -27, -27, -16, -16,
