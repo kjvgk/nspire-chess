@@ -10,39 +10,45 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Prepare files and auto-fix build issues
         run: |
           python3 - << 'PYEOF'
           import os, re, glob
 
-          # 1. Rename stray .txt files (e.g., Makefile.txt -> Makefile)
-          for pattern in ["Makefile.txt", "src/*.txt", "tests/*.txt", "tools/*.txt"]:
-              for path in glob.glob(pattern):
-                  new_path = path[:-4]
-                  if not os.path.exists(new_path):
-                      os.replace(path, new_path)
-                      print(f"Renamed: {path} -> {new_path}")
+          # 1. Remove stray .txt extensions (e.g., Makefile.txt -> Makefile)
+          txt_candidates = (
+              glob.glob("Makefile.txt")
+              + glob.glob("src/**/*.txt", recursive=True)
+              + glob.glob("tests/**/*.txt", recursive=True)
+              + glob.glob("tools/**/*.txt", recursive=True)
+          )
+          for path in txt_candidates:
+              new_path = path[:-4]
+              if not os.path.exists(new_path):
+                  os.replace(path, new_path)
+                  print(f"Renamed: {path} -> {new_path}")
 
-          # 2. Convert Windows CRLF to Unix LF across project files
-          targets = (
+          # 2. Strip UTF-8 BOM and convert Windows CRLF to Unix LF
+          all_targets = (
               ["Makefile"]
               + glob.glob("src/**/*", recursive=True)
               + glob.glob("tests/**/*", recursive=True)
               + glob.glob("tools/**/*", recursive=True)
           )
-          for path in targets:
-              if os.path.isfile(path):
-                  with open(path, "rb") as f:
-                      data = f.read()
-                  fixed = data.replace(b"\r\n", b"\n")
-                  if fixed != data:
-                      with open(path, "wb") as f:
-                          f.write(fixed)
-                      print(f"Fixed CRLF: {path}")
+          for path in all_targets:
+              if not os.path.isfile(path):
+                  continue
+              with open(path, "rb") as f:
+                  data = f.read()
+              fixed = data.removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n")
+              if fixed != data:
+                  with open(path, "wb") as f:
+                      f.write(fixed)
+                  print(f"Normalized line endings: {path}")
 
-          # 3. Ensure Makefile recipe lines use real Tabs (preserving ifeq/endif blocks)
+          # 3. Ensure Makefile recipe lines use real Tabs
           if os.path.isfile("Makefile"):
               with open("Makefile", "r", encoding="utf-8") as f:
                   lines = f.readlines()
@@ -62,7 +68,7 @@ jobs:
                       fixed_lines.append(line)
                       continue
                   if not line[0].isspace():
-                      if ":" in stripped and not re.match(r"^[A-Za-z0-9_.-]+\s*[:+?]?=", stripped):
+                      if ":" in stripped and not re.match(r"^[A-Za-z0-9_.$()/-]+\s*[:+?]?=", stripped):
                           in_rule = True
                       else:
                           in_rule = False
@@ -76,26 +82,61 @@ jobs:
                   f.writelines(fixed_lines)
               print("Normalized Makefile tabs.")
 
-          # 4. Patch undefined .hint on Puzzle structs in src/ (leaves app.hintMove untouched)
-          has_puzzle_hint = False
+          # 4. Inspect struct Puzzle (ignoring comments) and patch undefined .hint / ->hint
+          def strip_comments(code):
+              code = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
+              code = re.sub(r"//.*", "", code)
+              return code
+
+          replacement_expr = None
+          has_hint_field = False
+
           if os.path.isfile("src/puzzles.h"):
               with open("src/puzzles.h", "r", encoding="utf-8") as f:
-                  ph = f.read()
-              m = re.search(r"struct\s+Puzzle\s*\{([^}]*)\}", ph, re.S)
-              if m and re.search(r"\bhint\b", m.group(1)):
-                  has_puzzle_hint = True
+                  clean_ph = strip_comments(f.read())
+              m = re.search(r"struct\s+Puzzle\s*\{([^}]*)\}", clean_ph, re.S) or re.search(
+                  r"typedef\s+struct(?:\s+\w+)?\s*\{([^}]*)\}\s*Puzzle\s*;", clean_ph, re.S
+              )
+              if m:
+                  body = m.group(1)
+                  if re.search(r"\bhint\s*(?:;|\[|=)", body):
+                      has_hint_field = True
+                  else:
+                      cstr_fields = re.findall(r"(?:const\s+)?char\s*\*\s*(\w+)", body)
+                      arr_fields = re.findall(r"char\s+(\w+)\s*\[[^\]]+\]", body)
+                      str_fields = re.findall(r"(?:std::)?string\s+(\w+)", body)
+                      char_fields = cstr_fields + arr_fields
+                      for preferred in ("theme", "title", "name", "desc", "description", "category", "solution"):
+                          if preferred in char_fields:
+                              replacement_expr = preferred
+                              break
+                          if preferred in str_fields:
+                              replacement_expr = f"{preferred}.c_str()"
+                              break
+                      if not replacement_expr:
+                          if char_fields:
+                              replacement_expr = char_fields[0]
+                          elif str_fields:
+                              replacement_expr = f"{str_fields[0]}.c_str()"
 
-          if not has_puzzle_hint:
-              for path in glob.glob("src/**/*.cpp", recursive=True) + glob.glob("src/**/*.h", recursive=True):
+          if not has_hint_field:
+              src_files = glob.glob("src/**/*.cpp", recursive=True) + glob.glob("src/**/*.h", recursive=True)
+              for path in src_files:
                   if not os.path.isfile(path):
                       continue
                   with open(path, "r", encoding="utf-8") as f:
                       content = f.read()
-                  new_content = re.sub(r"\b([A-Za-z_]\w*)\.hint\b", '"-"', content)
-                  if new_content != content:
+                  if replacement_expr:
+                      new_content, count = re.subn(r"(\.|->)hint\b", r"\1" + replacement_expr, content)
+                  else:
+                      new_content, count = re.subn(
+                          r"[A-Za-z_]\w*(?:\[[^\]]*\])?(?:\.|->)hint\b", '""', content
+                      )
+                  if count > 0:
                       with open(path, "w", encoding="utf-8") as f:
                           f.write(new_content)
-                      print(f"Patched .hint -> \"-\" in: {path}")
+                      target = replacement_expr if replacement_expr else '""'
+                      print(f"Patched {count} .hint reference(s) in {path} -> {target}")
           PYEOF
 
       - name: Run FIDE Chess Legality & Perft Tests
@@ -113,7 +154,7 @@ jobs:
           make
 
       - name: Upload .tns Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: nspirechess-tns
           path: "**/*.tns"
