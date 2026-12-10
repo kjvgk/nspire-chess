@@ -32,7 +32,10 @@ enum MoveGrade {
 
 struct SearchLimits {
     int maxDepth = 4;
-    int timeLimitMs = 1000;
+    union {
+        int maxTimeMs = 1000;
+        int timeLimitMs;
+    };
     uint64_t maxNodes = 0;
     bool useQuiescence = true;
 };
@@ -96,7 +99,7 @@ private:
         int8_t depth = 0;
         uint8_t flag = TT_NONE;
         uint8_t age = 0;
-        Chess::Move bestMove{};
+        uint16_t bestMove = 0;
     };
 
     uint32_t (*clockFn)() = nullptr;
