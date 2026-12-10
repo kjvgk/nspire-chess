@@ -419,9 +419,10 @@ static bool handleBoardSquareSelection(App& app, KeyAction act, Move& outMove) {
         return false;
     }
 
-    // Check if this move is a pawn promotion
+    // Check normal legal move first (promo == 0), then pawn promotion (promo == QUEEN)
     Move testM;
-    if (app.pos.findLegalMove(app.selectedSq, sq, QUEEN, testM)) {
+    if (app.pos.findLegalMove(app.selectedSq, sq, 0, testM) ||
+        app.pos.findLegalMove(app.selectedSq, sq, QUEEN, testM)) {
         if (testM.promo != 0) {
             app.promoPending = true;
             app.promoFrom = app.selectedSq;
@@ -657,8 +658,8 @@ static void recordAndApplyPlayMove(App& app, Move m) {
     if (app.moveCount < 256) {
         app.history[app.moveCount].move = m;
         app.history[app.moveCount].undo = u;
-        std::strncpy(app.history[app.moveCount].san, san, 11);
-        app.history[app.moveCount].san[11] = '\0';
+        std::snprintf(app.history[app.moveCount].san,
+                      sizeof(app.history[app.moveCount].san), "%s", san);
         ++app.moveCount;
     }
     app.lastMove = m;
@@ -690,7 +691,7 @@ static void drawPlaySidebar(App& app, GameState gs) {
     // Eval / Opening / Status box
     int yMid = 38;
     if (app.coachMode) {
-        char evBuf[16];
+        char evBuf[24];
         if (app.mateWhite != 0) {
             std::snprintf(evBuf, sizeof(evBuf), "Eval: M%d", std::abs(app.mateWhite));
         } else {
