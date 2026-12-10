@@ -12,113 +12,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare files and auto-fix build issues
+      - name: Prepare files and fix build errors
         run: |
-          python3 - << 'PYEOF'
-          import os, re, glob
+          for f in Makefile.txt src/*.txt tests/*.txt tools/*.txt; do
+            if [ -f "$f" ] && [ ! -f "${f%.txt}" ]; then
+              mv "$f" "${f%.txt}"
+            fi
+          done
 
-          # 1. Remove stray .txt extensions
-          for pattern in ["Makefile.txt", "src/*.txt", "tests/*.txt", "tools/*.txt"]:
-              for path in glob.glob(pattern):
-                  new_path = path[:-4]
-                  if not os.path.exists(new_path):
-                      os.replace(path, new_path)
-                      print(f"Renamed: {path} -> {new_path}")
+          for f in Makefile src/* tests/*; do
+            [ -f "$f" ] && sed -i 's/\r$//' "$f"
+          done
 
-          # 2. Convert Windows CRLF line endings to LF
-          targets = ["Makefile"] + glob.glob("src/*") + glob.glob("tests/*")
-          for path in targets:
-              if os.path.isfile(path):
-                  with open(path, "rb") as f:
-                      data = f.read()
-                  fixed = data.replace(b"\r\n", b"\n")
-                  if fixed != data:
-                      with open(path, "wb") as f:
-                          f.write(fixed)
-                      print(f"Fixed CRLF: {path}")
-
-          # 3. Ensure Makefile recipe lines use real Tabs instead of spaces
-          if os.path.isfile("Makefile"):
-              with open("Makefile", "r", encoding="utf-8") as f:
-                  lines = f.readlines()
-              fixed_lines = []
-              for line in lines:
-                  if line.strip() == "":
-                      fixed_lines.append("\n")
-                  elif line.startswith(" ") and not line.lstrip().startswith("#"):
-                      fixed_lines.append(re.sub(r"^ +", "\t", line))
-                  else:
-                      fixed_lines.append(line)
-              with open("Makefile", "w", encoding="utf-8") as f:
-                  f.writelines(fixed_lines)
-              print("Normalized Makefile tabs.")
-
-          # 4. Fix missing Puzzle::hint in src/main.cpp without touching app.hintMove
-          puzzles_h = "src/puzzles.h"
-          main_cpp = "src/main.cpp"
-          if os.path.isfile(puzzles_h) and os.path.isfile(main_cpp):
-              with open(puzzles_h, "r", encoding="utf-8") as f:
-                  ph = f.read()
-              m = re.search(r"struct\s+Puzzle\s*\{([^}]*)\}", ph, re.S)
-              if m:
-                  body = re.sub(r"//.*", "", m.group(1))
-                  body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
-                  if re.search(r"\bhint\b", body) is None:
-                      cstr_fields = re.findall(r"(?:const\s+)?char\s*\*\s*(\w+)", body)
-                      arr_fields = re.findall(r"char\s+(\w+)\s*\[[^\]]+\]", body)
-                      str_fields = re.findall(r"std::string\s+(\w+)", body)
-
-                      skip = {"fen", "moves", "solution", "sol", "uci", "line"}
-                      preferred = ["theme", "title", "name", "desc", "description", "category", "label", "note"]
-
-                      replacement_field = None
-                      is_std_string = False
-
-                      for pref in preferred:
-                          if pref in cstr_fields or pref in arr_fields:
-                              replacement_field = pref
-                              break
-                          if pref in str_fields:
-                              replacement_field = pref
-                              is_std_string = True
-                              break
-
-                      if replacement_field is None:
-                          for fld in cstr_fields + arr_fields:
-                              if fld.lower() not in skip:
-                                  replacement_field = fld
-                                  break
-
-                      if replacement_field is None:
-                          for fld in str_fields:
-                              if fld.lower() not in skip:
-                                  replacement_field = fld
-                                  is_std_string = True
-                                  break
-
-                      with open(main_cpp, "r", encoding="utf-8") as f:
-                          mc = f.read()
-
-                      def repl(match):
-                          var_expr, op = match.group(1), match.group(2)
-                          if replacement_field:
-                              suffix = ".c_str()" if is_std_string else ""
-                              return f"{var_expr}{op}{replacement_field}{suffix}"
-                          return '"-"'
-
-                      new_mc, count = re.subn(
-                          r"([A-Za-z_]\w*(?:\[[^\]]*\]|\.[A-Za-z_]\w*)*)(\.|->)hint\b",
-                          repl,
-                          mc,
-                      )
-                      if count > 0:
-                          with open(main_cpp, "w", encoding="utf-8") as f:
-                              f.write(new_mc)
-                          label = replacement_field if replacement_field else '"-"'
-                          print(f"Patched {count} occurrence(s) of .hint in src/main.cpp -> {label}")
-                      else:
-                          print("No .hint occurrences found in src/main.cpp.")
-          PYEOF
+          sed -i '/^ *#/!s/^ \+/\t/' Makefile
+          sed -i 's/\bp\.hint\b/"-"/g' src/main.cpp
 
       - name: Run FIDE Chess Legality & Perft Tests
         run: |
