@@ -1,64 +1,134 @@
-#include "../src/chess.h"
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#pragma once
 
-using namespace Chess;
+#include <cstddef>
+#include <cstdint>
+#include "chess.h"
 
-static void checkPerft(const char* name, const char* fen, int depth, uint64_t expected) {
-    Position pos;
-    if (!pos.setFEN(fen)) {
-        std::printf("[FAIL] %s: invalid FEN\n", name);
-        std::exit(1);
-    }
-    uint64_t got = pos.perft(depth);
-    if (got != expected) {
-        std::printf("[FAIL] %s (d=%d): got %llu, expected %llu\n",
-                    name, depth,
-                    static_cast<unsigned long long>(got),
-                    static_cast<unsigned long long>(expected));
-        std::exit(1);
-    }
-    std::printf("[PASS] %s (d=%d): %llu nodes\n",
-                name, depth, static_cast<unsigned long long>(got));
-}
+#ifdef WHITE
+#undef WHITE
+#endif
+#ifdef BLACK
+#undef BLACK
+#endif
 
-int main() {
-    // 1. Standard starting position
-    checkPerft("StartPos", START_FEN, 4, 197281ULL);
+enum Difficulty {
+    ELO_100 = 0,
+    ELO_500 = 1,
+    ELO_1000 = 2,
+    ELO_1500 = 3,
+    ELO_2000 = 4
+};
 
-    // 2. Kiwipete (tests castling, en passant, promotions, pins)
-    checkPerft("Kiwipete",
-        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-        3, 97862ULL);
+enum MoveGrade {
+    GRADE_BOOK = 0,
+    GRADE_BRILLIANT,
+    GRADE_BEST,
+    GRADE_EXCELLENT,
+    GRADE_GOOD,
+    GRADE_INACCURACY,
+    GRADE_MISTAKE,
+    GRADE_BLUNDER
+};
 
-    // 3. Position 3 (tests horizontal en-passant discovered-check pin!)
-    checkPerft("EP-Pin-Pos3",
-        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-        4, 43238ULL);
+struct SearchLimits {
+    int maxDepth = 4;
+    int timeLimitMs = 1000;
+    uint64_t maxNodes = 0;
+    bool useQuiescence = true;
+};
 
-    // 4. Castling rights & king-moves-2-squares verification
-    Position p;
-    p.setFEN("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
-    Move m;
-    if (!parseUCI(p, "e1g1", m) || !(m.flags & FLAG_CASTLE)) {
-        std::printf("[FAIL] White O-O (e1g1) should be legal\n");
-        return 1;
-    }
-    UndoInfo u;
-    p.makeMove(m, u); // King castled; now Black moves, then White shouldn't castle again
-    if (p.board[6] != WK || p.board[5] != WR) {
-        std::printf("[FAIL] White O-O rook/king placement wrong\n");
-        return 1;
-    }
+struct SearchResult {
+    Chess::Move bestMove{};
+    int score = 0;
+    int depth = 0;
+    uint64_t nodes = 0;
+    int mateIn = 0;
+};
 
-    // Verify illegal castling through check is rejected
-    p.setFEN("4r2k/8/8/8/8/8/8/R3K2R w KQ - 0 1"); // Black rook checks e1
-    if (parseUCI(p, "e1g1", m) || parseUCI(p, "e1c1", m)) {
-        std::printf("[FAIL] Castling out of check must be illegal\n");
-        return 1;
-    }
+struct CoachReport {
+    MoveGrade grade = GRADE_GOOD;
+    int evalBeforeWhite = 0;
+    int evalAfterWhite = 0;
+    int mateAfterWhite = 0;
+    int cpLoss = 0;
+    Chess::Move bestMove{};
+    char comment[160] = {0};
+};
 
-    std::printf("All FIDE legality & Perft tests PASSED!\n");
-    return 0;
-}
+class Engine {
+public:
+    Engine();
+
+    void setClockCallback(uint32_t (*fn)());
+    void seedRng(uint32_t seed);
+    void clearTables();
+
+    SearchResult search(const Chess::Position& pos, const SearchLimits& limits);
+    SearchResult searchHumanized(const Chess::Position& pos, int depth, bool qsearch,
+                                 int randomnessCp = 0, int blunderChancePct = 0);
+    SearchResult chooseMove(const Chess::Position& pos, Difficulty diff, int timeLimitMs = 1000);
+    CoachReport analyzeUserMove(const Chess::Position& posBefore, Chess::Move userMove,
+                                bool isBook = false);
+    SearchResult getHint(const Chess::Position& pos, int timeLimitMs = 800);
+
+    static const char* difficultyName(Difficulty d);
+    static int difficultyElo(Difficulty d);
+    static const char* gradeName(MoveGrade g);
+
+private:
+    static constexpr int MAX_PLY = 64;
+    static constexpr int MATE_SCORE = 29000;
+    static constexpr int MATE_BOUND = 28000;
+    static constexpr int TT_BITS = 14;
+    static constexpr size_t TT_SIZE = (1u << TT_BITS);
+    static constexpr uint32_t TT_MASK = static_cast<uint32_t>(TT_SIZE - 1);
+
+    enum TTFlag : uint8_t {
+        TT_NONE = 0,
+        TT_EXACT = 1,
+        TT_ALPHA = 2,
+        TT_BETA = 3
+    };
+
+    struct TTEntry {
+        uint64_t key = 0;
+        int16_t score = 0;
+        int8_t depth = 0;
+        uint8_t flag = TT_NONE;
+        uint8_t age = 0;
+        Chess::Move bestMove{};
+    };
+
+    uint32_t (*clockFn)() = nullptr;
+    uint32_t rngState = 0x9E3779B9U;
+
+    TTEntry tt[TT_SIZE]{};
+    uint16_t killers[MAX_PLY][2]{};
+    int32_t history[2][64][64]{};
+    uint8_t ttAge = 0;
+
+    uint64_t nodes = 0;
+    uint64_t nodeLimit = 0;
+    uint32_t startMs = 0;
+    uint32_t timeLimitMs = 0;
+    bool stopped = false;
+    bool useQuiescence = true;
+
+    uint32_t nowMs() const;
+    uint32_t nextRand();
+    int randRange(int lo, int hi);
+    void checkLimits();
+
+    static int scoreToTT(int score, int ply);
+    static int scoreFromTT(int score, int ply);
+    static bool hasNonPawnMaterial(const Chess::Position& pos, int color);
+    static int pieceValSimple(int pt);
+    static int evaluate(const Chess::Position& pos);
+
+    void orderMoves(const Chess::Position& pos, Chess::MoveList& list, int* scores,
+                    uint16_t ttMove, int ply) const;
+    static void pickBestMove(Chess::MoveList& list, int* scores, int startIdx);
+
+    int quiesce(Chess::Position& pos, int alpha, int beta, int ply);
+    int negamax(Chess::Position& pos, int depth, int alpha, int beta, int ply, bool allowNull);
+};
