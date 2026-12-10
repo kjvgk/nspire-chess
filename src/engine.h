@@ -46,6 +46,7 @@ struct SearchResult {
     int depth = 0;
     uint64_t nodes = 0;
     int mateIn = 0;
+    int whiteScoreCp = 0;
 };
 
 struct CoachReport {
@@ -70,6 +71,21 @@ public:
     SearchResult searchHumanized(const Chess::Position& pos, int depth, bool qsearch,
                                  int randomnessCp = 0, int blunderChancePct = 0);
     SearchResult chooseMove(const Chess::Position& pos, Difficulty diff, int timeLimitMs = 1000);
+    SearchResult chooseMove(const Chess::Position& pos, Difficulty diff,
+                            uint32_t remainingMs, uint32_t incrementMs) {
+        uint32_t budgetMs = 1000;
+        if (remainingMs > 0) {
+            budgetMs = remainingMs / 30u + (incrementMs * 3u) / 4u;
+            if (budgetMs < 150u) budgetMs = 150u;
+            if (budgetMs > 3000u) budgetMs = 3000u;
+            if (remainingMs > 200u && budgetMs > remainingMs / 2u) {
+                budgetMs = remainingMs / 2u;
+            }
+        }
+        SearchResult res = chooseMove(pos, diff, static_cast<int>(budgetMs));
+        res.whiteScoreCp = (pos.sideToMove == Chess::WHITE) ? res.score : -res.score;
+        return res;
+    }
     CoachReport analyzeUserMove(const Chess::Position& posBefore, Chess::Move userMove,
                                 bool isBook = false);
     SearchResult getHint(const Chess::Position& pos, int timeLimitMs = 800);
