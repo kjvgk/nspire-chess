@@ -119,8 +119,9 @@ jobs:
                           elif str_fields:
                               replacement_expr = f"{str_fields[0]}.c_str()"
 
+          src_files = glob.glob("src/**/*.cpp", recursive=True) + glob.glob("src/**/*.h", recursive=True)
+
           if not has_hint_field:
-              src_files = glob.glob("src/**/*.cpp", recursive=True) + glob.glob("src/**/*.h", recursive=True)
               for path in src_files:
                   if not os.path.isfile(path):
                       continue
@@ -137,6 +138,38 @@ jobs:
                           f.write(new_content)
                       target = replacement_expr if replacement_expr else '""'
                       print(f"Patched {count} .hint reference(s) in {path} -> {target}")
+
+          # 5. Undefine libndls.h WHITE/BLACK macros so Chess::WHITE and Chess::BLACK compile
+          for path in src_files:
+              if not os.path.isfile(path):
+                  continue
+              with open(path, "r", encoding="utf-8") as f:
+                  content = f.read()
+              new_content, count = re.subn(
+                  r'(^\s*#\s*include\s*[<"](?:libndls\.h|os\.h)[>"].*$)',
+                  r'\1\n#undef WHITE\n#undef BLACK',
+                  content,
+                  flags=re.M,
+              )
+              if count > 0:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(new_content)
+                  print(f"Added #undef WHITE/BLACK after Ndless include in: {path}")
+
+          if os.path.isfile("src/chess.h"):
+              with open("src/chess.h", "r", encoding="utf-8") as f:
+                  ch = f.read()
+              new_ch, c_count = re.subn(
+                  r'(^\s*namespace\s+Chess\b)',
+                  r'#undef WHITE\n#undef BLACK\n\1',
+                  ch,
+                  count=1,
+                  flags=re.M,
+              )
+              if c_count > 0:
+                  with open("src/chess.h", "w", encoding="utf-8") as f:
+                      f.write(new_ch)
+                  print("Added #undef WHITE/BLACK guard to src/chess.h")
           PYEOF
 
       - name: Run FIDE Chess Legality & Perft Tests
