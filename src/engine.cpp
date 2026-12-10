@@ -179,7 +179,9 @@ void Engine::seedRng(uint32_t seed) {
 }
 
 void Engine::clearTables() {
-    std::memset(tt, 0, sizeof(tt));
+    for (size_t i = 0; i < TT_SIZE; ++i) {
+        tt[i] = TTEntry{};
+    }
     std::memset(killers, 0, sizeof(killers));
     std::memset(history, 0, sizeof(history));
     ttAge = 0;
@@ -315,7 +317,6 @@ int Engine::evaluate(const Position& pos) {
     int egScore = eg[WHITE] - eg[BLACK];
     int score = (mgScore * phase + egScore * (24 - phase)) / 24;
 
-    // Small tempo bonus for side to move
     score += (pos.sideToMove == WHITE) ? 10 : -10;
 
     return (pos.sideToMove == WHITE) ? score : -score;
@@ -394,7 +395,6 @@ int Engine::quiesce(Position& pos, int alpha, int beta, int ply) {
         pickBestMove(captures, scores, i);
         Move m = captures.moves[i];
 
-        // Delta pruning for clearly losing captures
         if (!(m.flags & FLAG_PROMO)) {
             int capPt = (m.flags & FLAG_EP) ? PAWN : pieceType(pos.board[m.to]);
             if (standPat + pieceValSimple(capPt) + 200 < alpha) {
@@ -448,7 +448,6 @@ int Engine::negamax(Position& pos, int depth, int alpha, int beta, int ply, bool
         }
     }
 
-    // Null-move pruning
     if (allowNull && !inChk && ply > 0 && depth >= 3 && hasNonPawnMaterial(pos, pos.sideToMove)) {
         UndoInfo u;
         pos.makeNullMove(u);
@@ -516,7 +515,7 @@ int Engine::negamax(Position& pos, int depth, int alpha, int beta, int ply, bool
                             killers[ply][1] = killers[ply][0];
                             killers[ply][0] = pm;
                         }
-                        int& h = history[pos.sideToMove][m.from][m.to];
+                        int32_t& h = history[pos.sideToMove][m.from][m.to];
                         h += depth * depth;
                         if (h > 500000) h = 500000;
                     }
